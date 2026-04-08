@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Panel del Coordinador - Wendy Karina</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<div class="dashboard">
+
+    <header class="topbar">
+        <div>
+            <h1>Panel del Coordinador</h1>
+            <p>Sistema Distribuido - Coordinador/Trabajador</p>
+        </div>
+        <div id="leaderBox" class="leader-box">
+            <span>Líder actual</span>
+            <strong id="leader">-</strong>
+        </div>
+    </header>
+
+    <section class="connection-status">
+        <div class="connection-box">
+            <h3>Conexión</h3>
+            <p id="connectionStatus">Conectando...</p>
+        </div>
+    </section>
+
+    <section class="status-panel">
+        <div class="info-box"><h3>ID</h3><p id="coordId">-</p></div>
+        <div class="info-box"><h3>Prioridad</h3><p id="priority">-</p></div>
+        <div class="info-box"><h3>Rol</h3><p id="role">-</p></div>
+        <div class="info-box"><h3>Workers</h3><p id="totalWorkers">0</p></div>
+        <div class="info-box"><h3>Coordinadores</h3><p id="totalPeers">0</p></div>
+        <div class="info-box"><h3>Backups</h3><p id="totalBackups">0</p></div>
+        <div class="info-box"><h3>Timeouts</h3><p id="timeouts">0</p></div>
+    </section>
+
+    <section class="tables-grid">
+        <div class="panel">
+            <h2>🖧 Coordinadores Conectados</h2>
+            <div id="peersList" class="peers-list"><div class="empty-state">No hay coordinadores conectados</div></div>
+        </div>
+        <div class="panel">
+            <h2>🔌 Conectar coordinador</h2>
+            <input type="text" id="peerUrl" placeholder="ws://ip:puerto">
+            <button id="connectPeerBtn">🔗 Conectar</button>
+        </div>
+        <div class="panel">
+            <h2>👷 Workers activos</h2>
+            <table><thead><tr><th>ID</th><th>Carga</th><th>Capacidades</th><th>Estado</th></tr></thead><tbody id="workers"><tr><td colspan="4">No hay workers conectados</td></tr></tbody></table>
+        </div>
+    </section>
+
+    <section class="task-panel">
+        <div class="panel">
+            <h2>📤 Enviar tarea</h2>
+            <select id="taskType">
+                <option value="math_compute">math_compute</option>
+                <option value="http_fetch">http_fetch</option>
+                <option value="search_text">search_text</option>
+                <option value="stats_compute">stats_compute</option>
+                <option value="vector_distance">vector_distance</option>
+                <option value="http_latency">http_latency</option>
+            </select>
+            <div id="taskForm"></div>
+            <button id="sendTaskBtn">▶ Ejecutar tarea</button>
+            <p id="taskWarning" style="font-size:12px; margin-top:8px; color:#f9a8d4;"></p>
+        </div>
+        <div class="panel">
+            <h2>📋 Último resultado</h2>
+            <pre id="result">Esperando resultado...</pre>
+        </div>
+    </section>
+
+    <section class="history-panel" style="margin-top:20px;">
+        <div class="panel">
+            <h2>📜 Historial de tareas (últimas 5)</h2>
+            <div id="taskHistoryList" style="max-height:150px; overflow-y:auto;"><div class="empty-state">No hay tareas ejecutadas</div></div>
+        </div>
+    </section>
+</div>
+
+<script>
+    let ws;
+    let myRole = "BACKUP";
+
+    function connect() {
+        const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+        const wsUrl = `${protocol}//${window.location.host}`;
+        ws = new WebSocket(wsUrl);
+        ws.onopen = () => {
+            document.getElementById("connectionStatus").innerHTML = "🟢 Conectado";
+            ws.send(JSON.stringify({ type: "dashboard" }));
+        };
+        ws.onclose = () => {
+            document.getElementById("connectionStatus").innerHTML = "🔴 Desconectado";
+            setTimeout(connect, 2000);
+        };
+        ws.onerror = () => document.getElementById("connectionStatus").innerHTML = "⚠ Error de conexión";
+        ws.onmessage = (event) => {
+            try {
+                const msg = JSON.parse(event.data);
+                if (msg.type === "state") renderState(msg.data);
+            } catch(e) { console.error(e); }
+        };
+    }
+
+    function renderState(data) {
+        document.getElementById("leader").innerText = data.leader ? `${data.leader.id} (prioridad ${data.leader.priority})` : "-";
+        document.getElementById("coordId").innerText = data.myId || "-";
+        document.getElementById("priority").innerText = data.priority || "-";
+        myRole = data.role || "BACKUP";
+        document.getElementById("role").innerText = myRole;
+        document.getElementById("totalWorkers").innerText = data.totalWorkers || 0;
+        document.getElementById("totalPeers").innerText = data.totalPeers || 0;
+        document.getElementById("totalBackups").innerText = data.totalPeers || 0;
+        document.getElementById("timeouts").innerText = data.totalTimeouts || 0;
+
+        const roleElem = document.getElementById("role");
+        const leaderBox = document.getElementById("leaderBox");
+        if (myRole === "PRIMARY") {
+            roleElem.className = "role-primary";
+            leaderBox.className = "leader-box primary-box";
+        } else {
+            roleElem.className = "role-backup";
+            leaderBox.className = "leader-box backup-box";
+        }
+
+        const sendBtn = document.getElementById("sendTaskBtn");
+        const warningSpan = document.getElementById("taskWarning");
+        if (myRole !== "PRIMARY") {
+            sendBtn.disabled = true;
+            warningSpan.innerText = "⚠️ No eres el líder, no puedes enviar tareas.";
+        } else {
+            sendBtn.disabled = false;
+            warningSpan.innerText = "";
+        }
+
+        const peersContainer = document.getElementById("peersList");
+        peersContainer.innerHTML = "";
+        if (data.peers && data.peers.length > 0) {
+            data.peers.forEach(peerId => {
+                const isLeader = (data.leader && data.leader.id === peerId);
+                const badge = isLeader ? "👑 LÍDER" : "🔄 BACKUP";
+                peersContainer.innerHTML += `<div class="peer-item" style="background:rgba(255,255,255,0.05); padding:8px 12px; margin-bottom:8px; border-radius:10px; border-left:3px solid ${isLeader ? '#22c55e' : '#f9a8d4'};"><strong>${escapeHtml(peerId)}</strong> <span style="font-size:11px; background:${isLeader ? '#16a34a' : '#a855f7'}; padding:2px 6px; border-radius:12px; margin-left:8px;">${badge}</span></div>`;
+            });
+        } else {
+            peersContainer.innerHTML = '<div class="empty-state">No hay coordinadores conectados</div>';
+        }
+
+        const workersTable = document.getElementById("workers");
+        workersTable.innerHTML = "";
+        if (data.workers && data.workers.length > 0) {
+            data.workers.forEach(w => {
+                workersTable.innerHTML += `<tr><td style="padding:8px;">${escapeHtml(w.id)}</td><td style="padding:8px;">${w.load}%</td><td style="padding:8px;">${(w.capabilities || []).join(", ")}</td><td style="padding:8px;">${w.active ? "🟢 Activo" : "🔴 Inactivo"}</td></tr>`;
+            });
+        } else {
+            workersTable.innerHTML = '<tr><td colspan="4" style="text-align:center;">No hay workers conectados</td></tr>';
+        }
+
+        document.getElementById("result").innerText = data.lastTaskResult || "Esperando resultado...";
+        const historyContainer = document.getElementById("taskHistoryList");
+        if (data.taskHistory && data.taskHistory.length > 0) {
+            historyContainer.innerHTML = data.taskHistory.map((item, idx) => `<div style="border-left:2px solid #f9a8d4; margin-bottom:6px; padding-left:8px; font-size:12px;"><strong>#${idx+1}</strong> ${escapeHtml(item.substring(0,100))}${item.length>100?"...":""}</div>`).join("");
+        } else {
+            historyContainer.innerHTML = '<div class="empty-state">No hay tareas ejecutadas</div>';
+        }
+    }
+
+    function connectManualPeer() {
+        const url = document.getElementById("peerUrl").value.trim();
+        if (!url) return alert("❌ Ingresa una URL válida (ws://...)");
+        fetch(`/connect-peer?url=${encodeURIComponent(url)}`)
+            .then(res => res.json())
+            .then(data => { if(data.success) alert("✅ Conectando a "+url); else alert("❌ Error: "+data.message); document.getElementById("peerUrl").value = ""; })
+            .catch(err => alert("❌ Error de red"));
+    }
+
+    function updateForm() {
+        const type = document.getElementById("taskType").value;
+        const formDiv = document.getElementById("taskForm");
+        if (type === "math_compute") formDiv.innerHTML = `<select id="operation"><option value="add">Sumar</option><option value="sub">Restar</option><option value="mul">Multiplicar</option><option value="div">Dividir</option></select><input id="a" type="number" placeholder="Número A"><input id="b" type="number" placeholder="Número B">`;
+        else if (type === "http_fetch" || type === "http_latency") formDiv.innerHTML = `<input id="url" placeholder="https://ejemplo.com">`;
+        else if (type === "search_text") formDiv.innerHTML = `<input id="text" placeholder="Texto completo"><input id="query" placeholder="Buscar">`;
+        else if (type === "stats_compute") formDiv.innerHTML = `<input id="numbers" placeholder="1,2,3,4,5">`;
+        else if (type === "vector_distance") formDiv.innerHTML = `<div><input id="v1_x" placeholder="V1 X" type="number"><input id="v1_y" placeholder="V1 Y" type="number"></div><div><input id="v2_x" placeholder="V2 X" type="number"><input id="v2_y" placeholder="V2 Y" type="number"></div>`;
+        document.querySelectorAll("#taskForm input, #taskForm select").forEach(inp => { inp.style.width = "100%"; inp.style.padding = "8px"; inp.style.marginTop = "8px"; inp.style.background = "rgba(0,0,0,0.3)"; inp.style.color = "white"; inp.style.border = "1px solid rgba(255,255,255,0.15)"; inp.style.borderRadius = "8px"; });
+    }
+
+    function sendTask() {
+        if (myRole !== "PRIMARY") return alert("No puedes enviar tareas porque no eres el líder.");
+        const type = document.getElementById("taskType").value;
+        let payload = {};
+        if (type === "math_compute") payload = { operation: document.getElementById("operation")?.value, a: Number(document.getElementById("a")?.value), b: Number(document.getElementById("b")?.value) };
+        else if (type === "http_fetch" || type === "http_latency") payload = { url: document.getElementById("url")?.value };
+        else if (type === "search_text") payload = { text: document.getElementById("text")?.value, query: document.getElementById("query")?.value };
+        else if (type === "stats_compute") { const ns = document.getElementById("numbers")?.value; payload = { numbers: ns ? ns.split(',').map(n=>Number(n.trim())) : [] }; }
+        else if (type === "vector_distance") payload = { a: [Number(document.getElementById("v1_x")?.value), Number(document.getElementById("v1_y")?.value)], b: [Number(document.getElementById("v2_x")?.value), Number(document.getElementById("v2_y")?.value)] };
+        ws.send(JSON.stringify({ type: "create-task", data: { taskId: "task-"+Date.now(), type, payload } }));
+        document.getElementById("result").innerText = "⏳ Tarea enviada, esperando resultado...";
+    }
+
+    function escapeHtml(str) { if (!str) return ""; return str.replace(/[&<>]/g, m => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;' }[m])); }
+
+    document.addEventListener("DOMContentLoaded", () => {
+        connect();
+        updateForm();
+        document.getElementById("connectPeerBtn").addEventListener("click", connectManualPeer);
+        document.getElementById("sendTaskBtn").addEventListener("click", sendTask);
+        document.getElementById("taskType").addEventListener("change", updateForm);
+    });
+</script>
+</body>
+</html>
